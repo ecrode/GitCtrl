@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Virtual Racks</title>
+<style>
+  :root { color-scheme: dark; }
+  body { font: 13px/1.4 -apple-system,system-ui,sans-serif; margin: 0;
+         background:#1a1a1a; color:#e8e8e8; }
+  header { padding:10px 16px; background:#222; border-bottom:1px solid #333;
+           display:flex; gap:16px; align-items:center; }
+  h1 { font-size: 14px; margin: 0; font-weight:600; }
+  main { display:grid; grid-template-columns: 360px 1fr; height: calc(100vh - 45px); }
+  #ports { border-right:1px solid #333; overflow:auto; padding:12px; }
+  #log-pane { display:flex; flex-direction:column; min-width:0; }
+  .port-card { background:#262626; border:1px solid #383838; border-radius:6px;
+               padding:10px; margin-bottom:10px; }
+  .port-card h2 { font-size:13px; margin:0 0 6px; font-weight:600; }
+  .port-card .meta { color:#999; font-size:11px; margin-bottom:8px; }
+  .port-card .actions { display:flex; gap:6px; }
+  button { background:#3a3a3a; color:#e8e8e8; border:1px solid #4a4a4a;
+           border-radius:4px; padding:4px 10px; font:inherit; cursor:pointer; }
+  button:hover { background:#454545; }
+  button.danger { border-color:#754; }
+  button.primary { background:#2a5a8a; border-color:#3a6aaa; }
+  form#add-port { display:grid; grid-template-columns: 1fr 70px 90px auto;
+                  gap:6px; margin-bottom:12px; }
+  form#add-port input { background:#1a1a1a; border:1px solid #444; color:#e8e8e8;
+                        border-radius:4px; padding:4px 6px; font:inherit; }
+  .tray-list { font-family: ui-monospace,Menlo,monospace; font-size:10px;
+               color:#999; max-height:120px; overflow:auto; margin-top:6px;
+               padding:4px 6px; background:#1a1a1a; border-radius:3px; }
+  #log-toolbar { padding:8px 12px; border-bottom:1px solid #333;
+                 display:flex; gap:10px; align-items:center; background:#222; }
+  #log-toolbar input[type=text] { background:#1a1a1a; border:1px solid #444;
+                                  color:#e8e8e8; border-radius:4px; padding:4px 8px;
+                                  font:inherit; width:200px; }
+  #log { flex:1; overflow:auto; font-family: ui-monospace,Menlo,monospace;
+         font-size: 11px; }
+  table { border-collapse: collapse; width:100%; }
+  thead th { position:sticky; top:0; background:#2a2a2a; text-align:left;
+             padding:4px 8px; border-bottom:1px solid #444; font-weight:600; }
+  tbody td { padding: 2px 8px; border-bottom:1px solid #2a2a2a;
+             vertical-align: top; white-space: nowrap; }
+  tr.RX td.dir { color:#88c0ff; }
+  tr.TX td.dir { color:#a0e0a0; }
+  tr.ERR td.dir { color:#ff8080; }
+  tr.SYS td.dir { color:#c8c8c8; }
+  tr.level-warn td.dir { color:#e0c060; }
+  tr.level-warn { background:rgba(224,192,96,0.05); }
+  tr.level-warn td.summary { color:#e0c060; }
+  tr.level-error { background:rgba(255,128,128,0.05); }
+  td.raw { color:#888; max-width: 600px; overflow:hidden; text-overflow:ellipsis; }
+  td.guid { color:#bbb; }
+  .pill { display:inline-block; padding:1px 6px; border-radius:8px;
+          font-size:10px; background:#333; color:#bbb; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Virtual Racks</h1>
+  <span id="status" class="pill">connecting…</span>
+  <span id="count" class="pill">0 entries</span>
+</header>
+<main>
+  <section id="ports">
+    <form id="add-port">
+      <input name="port" placeholder="COM5 or /dev/ttyUSB0" required list="serial-ports" autocomplete="off">
+      <datalist id="serial-ports"></datalist>
+      <input name="tray_count" type="number" min="1" max="200" value="22">
+      <input name="baud" type="number" value="230400">
+      <button type="submit" class="primary">Add</button>
+      <button type="button" id="refresh-serial" title="Rescan serial devices" style="grid-column:1 / -1;">Rescan serial devices</button>
+    </form>
+    <div id="serial-hint" style="font-size:11px; color:#888; margin: -6px 0 10px;"></div>
+    <div id="port-list"></div>
+  </section>
+  <section id="log-pane">
+    <div id="log-toolbar">
+      <input id="filter" type="text" placeholder="filter (port / guid / opcode)">
+      <label><input type="checkbox" id="autoscroll" checked> autoscroll</label>
+      <button id="clear-log">Clear view</button>
+    </div>
+    <div id="log">
+      <table>
+        <thead><tr>
+          <th>#</th><th>time</th><th>port</th><th>dir</th>
+          <th>guid</th><th>summary</th><th>raw</th>
+        </tr></thead>
+        <tbody id="log-rows"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>

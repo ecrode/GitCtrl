@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>InoHub Stress Test</title>
+<style>
+  :root { color-scheme: dark; }
+  body { font: 13px/1.4 -apple-system,system-ui,sans-serif; margin: 0;
+         background:#1a1a1a; color:#e8e8e8; }
+  header { padding:8px 16px; background:#222; border-bottom:1px solid #333;
+           display:flex; gap:12px; align-items:center; }
+  h1 { font-size: 14px; margin: 0; font-weight:600; white-space:nowrap; }
+  /* Mode banner — states exactly what is running. */
+  #mode-banner { flex:1; padding:7px 14px; border-radius:6px; font-weight:700;
+                 letter-spacing:.03em; font-size:13px; }
+  .mode-idle  { background:#333; color:#aaa; }
+  .mode-racks { background:#243a52; color:#8fc0ff; border:1px solid #356; }
+  .mode-stress{ background:#1f4d28; color:#9be6a0; border:1px solid #3a7a44;
+                box-shadow:0 0 0 1px #2c5; }
+  main { display:grid; grid-template-columns: 470px 1fr; height: calc(100vh - 46px); }
+  #side { border-right:1px solid #333; overflow:auto; padding:12px; }
+  #log-pane { display:flex; flex-direction:column; min-width:0; }
+  .panel { background:#262626; border:1px solid #383838; border-radius:6px;
+           padding:10px; margin-bottom:12px; }
+  .panel h2 { font-size:12px; margin:0 0 8px; font-weight:600; text-transform:uppercase;
+              letter-spacing:.04em; color:#aaa; }
+  /* Per-role port row: label, status, full-width select, toggle button. */
+  .port-row { margin-bottom:12px; }
+  .port-row .head { display:flex; justify-content:space-between; align-items:baseline; margin-bottom:3px; }
+  .port-row .role { font-weight:600; }
+  .port-row .role small { color:#888; font-weight:400; }
+  .dot { font-size:11px; font-family:ui-monospace,Menlo,monospace; }
+  .dot.closed { color:#777; } .dot.master { color:#8fc0ff; } .dot.sim { color:#9be6a0; }
+  .port-row .ctl { display:grid; grid-template-columns: 1fr 86px; gap:6px; }
+  /* Exclude checkboxes/radios — width:100% on them stretches the box across the row. */
+  select, input:not([type=checkbox]):not([type=radio]) {
+                  background:#1a1a1a; border:1px solid #444; color:#e8e8e8;
+                  border-radius:4px; padding:5px 6px; font:inherit; width:100%; box-sizing:border-box; }
+  select { text-overflow:ellipsis; }
+  button { background:#3a3a3a; color:#e8e8e8; border:1px solid #4a4a4a;
+           border-radius:4px; padding:5px 10px; font:inherit; cursor:pointer; white-space:nowrap; }
+  button:hover { background:#454545; }
+  button.primary { background:#2a5a8a; border-color:#3a6aaa; }
+  button.go { background:#2a7a3a; border-color:#3a9a4a; }
+  button.danger { border-color:#754; }
+  button:disabled { opacity:.4; cursor:not-allowed; }
+  .btn-link { background:#3a3a3a; color:#e8e8e8; border:1px solid #4a4a4a; border-radius:4px;
+              padding:5px 10px; font:inherit; cursor:pointer; text-decoration:none; white-space:nowrap; }
+  .btn-link:hover { background:#454545; }
+  label.row { display:grid; grid-template-columns: 130px 1fr; gap:6px; align-items:center; margin-bottom:6px; }
+  .btn-row { display:flex; gap:8px; margin-top:6px; flex-wrap:wrap; }
+  .stat-grid { display:grid; grid-template-columns:1fr auto; gap:3px 10px; font-size:12px; }
+  .stat-grid .k { color:#999; }
+  .stat-grid .v { text-align:right; font-family:ui-monospace,Menlo,monospace; }
+  .v.ok { color:#a0e0a0; } .v.bad { color:#ff8080; } .v.warn { color:#e0c060; }
+  .u-ok { color:#a0e0a0; } .u-warn { color:#e0c060; } .u-bad { color:#ff8080; }
+  button.mini { padding:0 6px; font-size:10px; border-radius:3px; margin-left:6px; }
+  button.logcopy { padding:0 4px; font-size:11px; line-height:1.3; border-radius:3px;
+                   background:#2e2e2e; color:#9aa; }
+  button.logcopy:hover { background:#3a3a3a; color:#cde; }
+  .pill { display:inline-block; padding:1px 6px; border-radius:8px; font-size:10px; background:#333; color:#bbb; }
+  #log-toolbar { padding:8px 12px; border-bottom:1px solid #333; display:flex; gap:10px; align-items:center; background:#222; }
+  #log-toolbar input[type=text] { width:220px; }
+  #log { flex:1; overflow:auto; font-family: ui-monospace,Menlo,monospace; font-size: 11px; }
+  table { border-collapse: collapse; width:100%; }
+  thead th { position:sticky; top:0; background:#2a2a2a; text-align:left; padding:4px 8px; border-bottom:1px solid #444; font-weight:600; }
+  tbody td { padding: 2px 8px; border-bottom:1px solid #2a2a2a; vertical-align: top; white-space: nowrap; }
+  tr.RX td.dir { color:#88c0ff; } tr.TX td.dir { color:#a0e0a0; }
+  tr.ERR td.dir { color:#ff8080; } tr.SYS td.dir { color:#c8c8c8; }
+  tr.level-warn td.dir, tr.level-warn td.summary { color:#e0c060; }
+  tr.level-error { background:rgba(255,128,128,0.06); }
+  td.raw { color:#888; max-width: 520px; overflow:hidden; text-overflow:ellipsis; }
+  td.guid { color:#bbb; }
+  /* Fixed-height wrapper stops Chart.js (maintainAspectRatio:false) from
+     feeding the canvas height back into layout and growing every frame. */
+  .chart-wrap { position:relative; height:170px; width:100%; }
+  .hint { font-size:11px; color:#888; margin-top:6px; }
+  #kinds label { display:flex; align-items:center; gap:6px; padding:1px 0; cursor:pointer; }
+  .ktag { display:inline-block; min-width:30px; text-align:center; padding:0 4px; border-radius:3px;
+          font-size:9px; font-weight:700; text-transform:uppercase; letter-spacing:.03em; }
+  .ktag.k-bin  { background:#1f4d28; color:#9be6a0; border:1px solid #3a7a44; }
+  .ktag.k-json { background:#333; color:#aaa; border:1px solid #4a4a4a; }
+</style>
+</head>
+<body>
+<header>
+  <h1>InoHub Stress Test</h1>
+  <div id="mode-banner" class="mode-idle">IDLE — no ports open</div>
+  <span id="ws-status" class="pill">connecting…</span>
+</header>
+<main>
+  <section id="side">
+    <div class="panel">
+      <h2>Connection</h2>
+      <label class="row">Baud <input id="baud" type="number" value="230400"></label>
+      <label class="row">Aux devices <input id="aux_devices" type="number" value="4" min="1" max="64"></label>
+      <label class="row">Downlink devices <input id="downlink_devices" type="number" value="4" min="1" max="64"></label>
+      <div class="hint" id="lock-hint"></div>
+    </div>
+
+    <div class="panel">
+      <h2>Ports</h2>
+      <div class="port-row" data-role="uplink">
+        <div class="head"><span class="role">Uplink <small>(master)</small></span><span class="dot closed">closed</span></div>
+        <div class="ctl"><select></select><button class="toggle primary">Open</button></div>
+      </div>
+      <div class="port-row" data-role="aux">
+        <div class="head"><span class="role">Aux <small>(simulate devices)</small></span><span class="dot closed">closed</span></div>
+        <div class="ctl"><select></select><button class="toggle primary">Open</button></div>
+      </div>
+      <div class="port-row" data-role="downlink">
+        <div class="head"><span class="role">Downlink <small>(simulate devices)</small></span><span class="dot closed">closed</span></div>
+        <div class="ctl"><select></select><button class="toggle primary">Open</button></div>
+      </div>
+      <button id="rescan" style="width:100%; margin-top:2px;">Rescan serial devices</button>
+      <div class="hint" id="serial-hint"></div>
+    </div>
+
+    <div class="panel">
+      <h2>Probe (identify cables)</h2>
+      <div class="btn-row">
+        <button id="probe-free">Send free?</button>
+        <button id="probe-inv">Send inventory</button>
+      </div>
+      <div class="hint">Open a port as <b>Uplink</b>, then click <b>Send free?</b> — a
+        <code>&lt;Free: N&gt;</code> line in the log confirms it is the uplink cable.</div>
+    </div>
+
+    <div class="panel">
+      <h2>Stress test</h2>
+      <label class="row">Messages / second <input id="rate_hz" type="number" value="100" min="1" max="5000"></label>
+      <div style="color:#aaa; font-size:11px; margin:8px 0 3px;">Commands fired — <span class="ktag k-bin">bin</span> = binary packet (uncheck to exclude)</div>
+      <div id="kinds" style="font-size:12px;"></div>
+      <div class="btn-row">
+        <button id="stress-start" class="go">Start stress test</button>
+        <button id="stress-stop" class="danger" disabled>Stop stress test</button>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>Stats</h2>
+      <div class="stat-grid" id="stats"></div>
+    </div>
+    <div class="panel">
+      <h2>Internal free RAM (bytes)</h2>
+      <div class="chart-wrap"><canvas id="mem-chart"></canvas></div>
+    </div>
+  </section>
+
+  <section id="log-pane">
+    <div id="log-toolbar">
+      <input id="filter" type="text" placeholder="filter (port / guid / opcode)">
+      <button id="clear-log">Clear view</button>
+      <a id="download-log" href="/api/log/download" download class="btn-link">Download log (5000)</a>
+      <span id="count" class="pill">0 shown</span>
+      <span class="pill" style="color:#888;">newest on top</span>
+    </div>
+    <div id="log">
+      <table>
+        <thead><tr>
+          <th></th><th>#</th><th>time</th><th>port</th><th>dir</th>
+          <th>guid</th><th>summary</th><th>raw</th>
+        </tr></thead>
+        <tbody id="log-rows"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+<script src="/static/vendor/chart.umd.min.js"></script>
+<script src="/static/app.js?v=10"></script>
+</body>
+</html>
