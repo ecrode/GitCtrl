@@ -1,0 +1,401 @@
+"""FastAPI server — web UI + REST + WebSocket for the gitCtrl daemon.
+
+Manages tracked git working directories: status monitoring, fetch/push, and
+syncing to remote branches. Localhost-only by default — it shells out to git
+with the user's full credential access.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import List, Optional
+
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+import config
+import db
+import gitops
+import repo as repo_ops
+from events import StatusRing
+from manager import RepoManager
+
+ROOT = Path(__file__).resolve().parent
+WEB_DIR = ROOT / "web"
+
+ring = StatusRing()
+manager = RepoManager(ring)
+
+
+def _load_whitelist() -> None:
+    """Load the system-wide whitelist from the DB into config (seed on first run)."""
+    raw = db.get_setting("whitelist_dirs")
+    if raw:
+        try:
+            config.WHITELIST_DIRS = set(json.loads(raw))
+            return
+        except (ValueError, TypeError):
+            pass
+    db.set_setting("whitelist_dirs", json.dumps(sorted(config.WHITELIST_DIRS)))
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    db.init()
+    _load_whitelist()
+    await manager.start()
+    try:
+        yield
+    finally:
+        await manager.stop()
+        db.close()
+
+
+app = FastAPI(title="gitCtrl", lifespan=lifespan)
+
+
+# --- request models -------------------------------------------------------
+
+class AddRepoRequest(BaseModel):
+    mode: str                       # "existing" | "add-origin" | "clone"
+    path: str
+    origin_url: Optional[str] = None
+
+
+class WhitelistRequest(BaseModel):
+    dirs: List[str]
+
+
+class BulkAddRequest(BaseModel):
+    paths: List[str]
+    mode: str = "existing"          # bulk add only supports "existing"
+
+
+class UpdateRepoRequest(BaseModel):
+    label: Optional[str] = None
+    notes: Optional[str] = None
+    enabled: Optional[bool] = None
+
+
+class PushRequest(BaseModel):
+    commit_message: Optional[str] = None
+    new_branch: bool = False
+    branch_name: Optional[str] = None
+
+
+class OriginRequest(BaseModel):
+    origin_url: str
+
+
+class SyncRequest(BaseModel):
+    branch: str
+
+
+class SyncBulkItem(BaseModel):
+    repo_id: int
+    branch: str
+
+
+class SyncBulkRequest(BaseModel):
+    items: List[SyncBulkItem]
+
+
+# --- static / index -------------------------------------------------------
+
+@app.get("/")
+async def index() -> FileResponse:
+    return FileResponse(WEB_DIR / "index.html")
+
+
+app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
+
+
+# --- repo registry --------------------------------------------------------
+
+@app.get("/api/repos")
+async def list_repos() -> dict:
+    rows = await asyncio.to_thread(db.list_repos)
+    repos = [await repo_ops.build_payload(r["id"]) for r in rows]
+    return {"repos": repos}
+
+
+@app.post("/api/repos")
+async def add_repo(req: AddRepoRequest) -> dict:
+    try:
+        if req.mode == "existing":
+            payload = await manager.add_existing(req.path)
+        elif req.mode == "add-origin":
+            if not req.origin_url:
+                raise ValueError("origin_url is required")
+            payload = await manager.add_with_origin(req.path, req.origin_url)
+        elif req.mode == "clone":
+            if not req.origin_url:
+                raise ValueError("origin_url is required")
+            payload = await manager.clone(req.path, req.origin_url)
+        else:
+            raise ValueError(f"unknown mode: {req.mode}")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except gitops.GitError as e:
+        raise HTTPException(status_code=400, detail=e.stderr or str(e))
+    return payload
+
+
+@app.post("/api/repos/bulk")
+async def add_repos_bulk(req: BulkAddRequest) -> dict:
+    """Add several directories at once (existing git repos). Per-path results."""
+    results = []
+    for p in req.paths:
+        try:
+            payload = await manager.add_existing(p)
+            results.append({"path": p, "ok": True, "id": payload["id"]})
+        except ValueError as e:
+            results.append({"path": p, "ok": False, "error": str(e)})
+        except gitops.GitError as e:
+            results.append({"path": p, "ok": False, "error": e.stderr or str(e)})
+    return {"results": results}
+
+
+@app.get("/api/repos/{repo_id}")
+async def get_repo(repo_id: int) -> dict:
+    payload = await repo_ops.build_payload(repo_id)
+    if not payload:
+        raise HTTPException(status_code=404, detail="repo not found")
+    return payload
+
+
+@app.patch("/api/repos/{repo_id}")
+async def patch_repo(repo_id: int, req: UpdateRepoRequest) -> dict:
+    fields = {k: v for k, v in req.dict().items() if v is not None}
+    payload = await manager.update(repo_id, **fields)
+    if payload is None:
+        raise HTTPException(status_code=404, detail="repo not found")
+    ring.publish(payload)
+    return payload
+
+
+@app.delete("/api/repos/{repo_id}")
+async def delete_repo(repo_id: int) -> dict:
+    await manager.remove(repo_id)
+    ring.drop(repo_id)
+    return {"ok": True}
+
+
+# --- status / fetch -------------------------------------------------------
+
+@app.post("/api/repos/{repo_id}/refresh")
+async def refresh_repo(repo_id: int) -> dict:
+    payload = await manager.refresh(repo_id, fetch=False)
+    if payload is None:
+        raise HTTPException(status_code=404, detail="repo not found")
+    return payload
+
+
+@app.post("/api/repos/{repo_id}/fetch")
+async def fetch_repo(repo_id: int) -> dict:
+    payload = await manager.refresh(repo_id, fetch=True)
+    if payload is None:
+        raise HTTPException(status_code=404, detail="repo not found")
+    return payload
+
+
+@app.post("/api/fetch-all")
+async def fetch_all() -> dict:
+    repos = await manager.refresh_all(fetch=True)
+    return {"repos": repos}
+
+
+@app.get("/api/settings")
+async def get_settings() -> dict:
+    return {"whitelist_dirs": sorted(config.WHITELIST_DIRS)}
+
+
+@app.put("/api/settings/whitelist")
+async def set_whitelist(req: WhitelistRequest) -> dict:
+    # Normalize: strip slashes/whitespace, drop blanks, dedupe.
+    dirs = sorted({d.strip().strip("/").strip() for d in req.dirs if d.strip()})
+    config.WHITELIST_DIRS = set(dirs)
+    await asyncio.to_thread(db.set_setting, "whitelist_dirs", json.dumps(dirs))
+    # Recompute counts for every repo so the change is reflected immediately.
+    await manager.refresh_all(fetch=False)
+    return {"whitelist_dirs": dirs}
+
+
+@app.post("/api/reload")
+async def reload_server() -> dict:
+    """Reload the source code by re-exec'ing the process with the same args.
+
+    Picks up code edits without a manual restart. The DB is checkpointed first,
+    and the same environment (e.g. GITCTRL_DB) and CLI args are preserved.
+    """
+    async def _reexec() -> None:
+        await asyncio.sleep(0.25)          # let this response flush first
+        try:
+            await manager.stop()
+            db.close()
+        except Exception:
+            pass
+        script = os.path.abspath(sys.argv[0])
+        os.execv(sys.executable, [sys.executable, script] + sys.argv[1:])
+
+    asyncio.create_task(_reexec())
+    return {"ok": True, "reloading": True}
+
+
+# --- detail views ---------------------------------------------------------
+
+@app.get("/api/browse")
+async def browse(path: str = "") -> dict:
+    try:
+        return await manager.browse(path)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/api/repos/{repo_id}/uncommitted")
+async def get_uncommitted(repo_id: int) -> dict:
+    try:
+        return await manager.uncommitted(repo_id)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except gitops.GitError as e:
+        raise HTTPException(status_code=400, detail=e.stderr or str(e))
+
+
+@app.get("/api/repos/{repo_id}/diff")
+async def get_diff(repo_id: int, path: str, staged: bool = False) -> dict:
+    try:
+        text = await manager.file_diff(repo_id, path, staged)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except gitops.GitError as e:
+        raise HTTPException(status_code=400, detail=e.stderr or str(e))
+    return {"path": path, "staged": staged, "diff": text}
+
+
+@app.get("/api/repos/{repo_id}/tree")
+async def get_tree(repo_id: int, subpath: str = "") -> dict:
+    try:
+        entries = await manager.tree(repo_id, subpath)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except gitops.GitError as e:
+        raise HTTPException(status_code=400, detail=e.stderr or str(e))
+    return {"subpath": subpath, "entries": entries}
+
+
+@app.get("/api/repos/{repo_id}/branches")
+async def get_branches(repo_id: int) -> dict:
+    payload = await repo_ops.build_payload(repo_id)
+    if not payload:
+        raise HTTPException(status_code=404, detail="repo not found")
+    return {
+        "remote": payload["remote_branches"],
+        "latest": payload["latest_branch"],
+        "current_branch": payload["current_branch"],
+    }
+
+
+# --- git actions ----------------------------------------------------------
+
+@app.post("/api/repos/{repo_id}/push")
+async def push(repo_id: int, req: PushRequest) -> dict:
+    try:
+        return await manager.push(
+            repo_id, commit_message=req.commit_message,
+            new_branch=req.new_branch, branch_name=req.branch_name,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except gitops.GitError as e:
+        raise HTTPException(status_code=400, detail=e.stderr or str(e))
+
+
+@app.post("/api/repos/{repo_id}/origin")
+async def set_origin(repo_id: int, req: OriginRequest) -> dict:
+    try:
+        return await manager.set_origin(repo_id, req.origin_url)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except gitops.GitError as e:
+        raise HTTPException(status_code=400, detail=e.stderr or str(e))
+
+
+@app.get("/api/repos/{repo_id}/suggested-branch")
+async def suggested_branch(repo_id: int) -> dict:
+    try:
+        return await manager.suggested_branch(repo_id)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except gitops.GitError as e:
+        raise HTTPException(status_code=400, detail=e.stderr or str(e))
+
+
+@app.post("/api/repos/{repo_id}/sync")
+async def sync(repo_id: int, req: SyncRequest) -> dict:
+    try:
+        return await manager.sync(repo_id, req.branch)
+    except PermissionError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except gitops.GitError as e:
+        raise HTTPException(status_code=400, detail=e.stderr or str(e))
+
+
+@app.post("/api/sync-bulk")
+async def sync_bulk(req: SyncBulkRequest) -> dict:
+    results = []
+    for item in req.items:
+        try:
+            await manager.sync(item.repo_id, item.branch)
+            results.append({"repo_id": item.repo_id, "ok": True})
+        except PermissionError as e:
+            results.append({"repo_id": item.repo_id, "ok": False, "error": str(e)})
+        except (ValueError, gitops.GitError) as e:
+            msg = getattr(e, "stderr", "") or str(e)
+            results.append({"repo_id": item.repo_id, "ok": False, "error": msg})
+    return {"results": results}
+
+
+# --- websocket ------------------------------------------------------------
+
+@app.websocket("/ws/status")
+async def ws_status(ws: WebSocket) -> None:
+    await ws.accept()
+    queue = ring.subscribe()
+    try:
+        await ws.send_text(json.dumps({"type": "snapshot", "repos": ring.snapshot()}))
+        while True:
+            msg = await queue.get()
+            await ws.send_text(json.dumps(msg))
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        pass
+    finally:
+        ring.unsubscribe(queue)
+
+
+def main() -> None:
+    import uvicorn
+    host = config.DEFAULT_HOST
+    port = config.DEFAULT_PORT
+    args = sys.argv[1:]
+    if "--host" in args:
+        host = args[args.index("--host") + 1]
+    if "--port" in args:
+        port = int(args[args.index("--port") + 1])
+    # --reload auto-restarts the server on source edits (development only).
+    reload = "--reload" in args
+    uvicorn.run("server:app", host=host, port=port, reload=reload)
+
+
+if __name__ == "__main__":
+    main()

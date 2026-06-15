@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gitCtrl</title>
+<style>
+  :root { color-scheme: dark; }
+  body { font: 13px/1.4 -apple-system,system-ui,sans-serif; margin: 0;
+         background:#1a1a1a; color:#e8e8e8; }
+  header { padding:8px 16px; background:#222; border-bottom:1px solid #333;
+           display:flex; gap:12px; align-items:center; position:sticky; top:0; z-index:5; }
+  h1 { font-size:14px; margin:0; font-weight:600; white-space:nowrap; }
+  .spacer { flex:1; }
+  main { max-width:1100px; margin:0 auto; padding:16px; }
+  .panel { background:#262626; border:1px solid #383838; border-radius:6px; padding:12px; margin-bottom:12px; }
+  button { background:#3a3a3a; color:#e8e8e8; border:1px solid #4a4a4a;
+           border-radius:4px; padding:5px 10px; font:inherit; cursor:pointer; white-space:nowrap; }
+  button:hover { background:#454545; }
+  button.primary { background:#2a5a8a; border-color:#3a6aaa; }
+  button.go { background:#2a7a3a; border-color:#3a9a4a; }
+  button.danger { border-color:#754; }
+  button:disabled { opacity:.4; cursor:not-allowed; }
+  button.mini { padding:1px 7px; font-size:11px; }
+  select, input:not([type=checkbox]):not([type=radio]), textarea {
+        background:#1a1a1a; border:1px solid #444; color:#e8e8e8; border-radius:4px;
+        padding:5px 6px; font:inherit; box-sizing:border-box; }
+  textarea { width:100%; resize:vertical; font:inherit; }
+  .pill { display:inline-block; padding:1px 7px; border-radius:8px; font-size:10px; background:#333; color:#bbb; }
+  .pill.ok { background:#1f4d28; color:#9be6a0; }
+  .pill.warn { background:#4d4420; color:#e0c060; }
+  .pill.bad { background:#5a2424; color:#ff9090; }
+  .pill.info { background:#243a52; color:#8fc0ff; }
+  .u-ok { color:#a0e0a0; } .u-warn { color:#e0c060; } .u-bad { color:#ff8080; } .muted { color:#888; }
+
+  /* repo cards */
+  .repo { background:#262626; border:1px solid #383838; border-radius:6px; padding:12px; margin-bottom:10px; }
+  .repo.oos { border-color:#5a4a24; }
+  .repo .top { display:flex; align-items:center; gap:10px; }
+  .repo .label { font-weight:600; font-size:14px; }
+  .repo .path { color:#888; font-size:11px; font-family:ui-monospace,Menlo,monospace; word-break:break-all; }
+  .repo .meta { margin:6px 0; display:flex; flex-wrap:wrap; gap:6px 10px; align-items:center; }
+  .repo .badges { display:flex; flex-wrap:wrap; gap:6px; margin:6px 0; }
+  .repo .actions { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; align-items:center; }
+  .repo .sync-row { display:flex; gap:6px; align-items:center; margin-top:8px; flex-wrap:wrap; }
+  .origin { font-family:ui-monospace,Menlo,monospace; font-size:11px; color:#9fb; }
+  .linkish { color:#7ab7ff; cursor:pointer; text-decoration:underline; background:none; border:none; padding:0; font:inherit; }
+  .notes-area { display:none; margin-top:8px; }
+  .notes-area.show { display:block; }
+
+  /* modal */
+  .modal-bg { position:fixed; inset:0; background:rgba(0,0,0,.6); display:none; align-items:flex-start;
+              justify-content:center; z-index:10; overflow:auto; padding:40px 12px; }
+  .modal-bg.show { display:flex; }
+  .modal { background:#262626; border:1px solid #444; border-radius:8px; padding:16px; width:560px; max-width:100%; position:relative; }
+  .modal h2 { margin:0 0 10px; font-size:15px; padding-right:28px; }
+  .modal-close { position:absolute; top:8px; right:10px; width:26px; height:26px; padding:0;
+                 font-size:18px; line-height:1; border-radius:4px; background:#3a3a3a; color:#ccc; }
+  .modal-close:hover { background:#5a2424; color:#fff; border-color:#754; }
+  .modal .field { margin-bottom:10px; }
+  .modal label.row { display:block; margin-bottom:4px; color:#bbb; }
+  .modal .btn-row { display:flex; gap:8px; justify-content:flex-end; margin-top:12px; }
+  .err { color:#ff8080; font-size:12px; white-space:pre-wrap; margin-top:6px; }
+  .radio-row { display:flex; gap:14px; margin-bottom:10px; flex-wrap:wrap; }
+  .radio-row label { cursor:pointer; }
+
+  /* tree explorer */
+  .tree { font-family:ui-monospace,Menlo,monospace; font-size:12px; max-height:50vh; overflow:auto;
+          background:#1c1c1c; border:1px solid #333; border-radius:4px; padding:8px; }
+  .tnode { padding:1px 0; }
+  .tname { cursor:default; }
+  .tname.dir { cursor:pointer; }
+  .tname.dir::before { content:"▸ "; color:#888; }
+  .tname.dir.open::before { content:"▾ "; }
+  .tname.file::before { content:"  "; }
+  .st-ignored { color:#ff7070; }     /* red: ignored file or fully-ignored dir */
+  .st-partial { color:#ff9ed1; }     /* pink: dir containing ignored files */
+  .st-whitelisted { color:#5b9bff; } /* blue: whitelisted dir (build/, .vscode/) */
+  .st-clean { color:#cfcfcf; }
+  .tchildren { margin-left:16px; border-left:1px solid #333; padding-left:8px; }
+  .legend { font-size:11px; color:#aaa; margin-bottom:8px; display:flex; gap:14px; }
+  .uc-section h3 { font-size:12px; margin:10px 0 4px; color:#aaa; text-transform:uppercase; letter-spacing:.04em; }
+  .uc-list { font-family:ui-monospace,Menlo,monospace; font-size:12px; }
+  .xy { display:inline-block; width:26px; color:#e0c060; }
+  .diff { background:#161616; border:1px solid #333; border-radius:4px; padding:6px 8px;
+          margin:4px 0 8px; max-height:300px; overflow:auto;
+          font-family:ui-monospace,Menlo,monospace; font-size:11px; }
+  .dl { white-space:pre; }
+  .dl.add { color:#9be6a0; } .dl.del { color:#ff9090; }
+  .dl.hunk { color:#7ab7ff; } .dl.meta { color:#888; }
+  .fhead { cursor:pointer; padding:1px 0; }
+  .fhead:hover { color:#fff; }
+  .stat-add { color:#9be6a0; } .stat-del { color:#ff9090; }
+</style>
+</head>
+<body>
+<header>
+  <h1>gitCtrl</h1>
+  <span id="ws-status" class="pill">connecting…</span>
+  <div class="spacer"></div>
+  <label class="muted" style="display:flex;gap:4px;align-items:center">Sort:
+    <select id="sort-mode">
+      <option value="name">Name</option>
+      <option value="recent">Recently modified</option>
+    </select>
+  </label>
+  <button id="btn-fetch-all" class="primary">Fetch all</button>
+  <button id="btn-sync-selected">Sync selected</button>
+  <button id="btn-settings">⚙ Settings</button>
+  <button id="btn-add" class="go">+ Add directory</button>
+</header>
+
+<main>
+  <div id="repos"></div>
+  <div id="empty" class="panel muted" style="display:none">
+    No directories tracked yet. Click <b>+ Add directory</b> to get started.
+  </div>
+</main>
+
+<!-- Add directory modal -->
+<div class="modal-bg" id="add-modal">
+  <div class="modal">
+    <h2>Add directory</h2>
+    <div class="radio-row">
+      <label><input type="radio" name="add-mode" value="existing" checked> Existing repo</label>
+      <label><input type="radio" name="add-mode" value="add-origin"> Add origin</label>
+      <label><input type="radio" name="add-mode" value="clone"> Clone</label>
+    </div>
+    <div class="field">
+      <label class="row" id="path-label">Directory path (absolute)</label>
+      <div style="display:flex; gap:6px;">
+        <input type="text" id="add-path" placeholder="/Users/you/projects/myrepo" style="flex:1">
+        <button type="button" id="add-browse">Browse…</button>
+      </div>
+    </div>
+    <div class="field" id="origin-field" style="display:none">
+      <label class="row">Origin URL</label>
+      <input type="text" id="add-origin" placeholder="git@github.com:org/repo.git">
+    </div>
+    <div class="err" id="add-err"></div>
+    <div class="btn-row">
+      <button id="add-cancel">Cancel</button>
+      <button id="add-submit" class="go">Add</button>
+    </div>
+  </div>
+</div>
+
+<!-- Settings modal -->
+<div class="modal-bg" id="settings-modal">
+  <div class="modal">
+    <h2>Settings</h2>
+    <div class="field">
+      <label class="row">Whitelisted directory or file names (one per line)</label>
+      <textarea id="settings-whitelist" rows="6" spellcheck="false" placeholder="build&#10;.vscode&#10;node_modules&#10;.DS_Store"></textarea>
+      <div class="muted" style="font-size:11px; margin-top:6px;">
+        A directory name (e.g. <b>build</b>) or a file name (e.g. <b>.DS_Store</b>), matched
+        against any path component at any depth. Excluded from both the <b>ignored</b> and
+        <b>untracked</b> counts and shown in blue in the ignored tree. Applies system-wide.
+      </div>
+    </div>
+    <div class="err" id="settings-err"></div>
+    <div class="btn-row">
+      <button id="settings-cancel">Cancel</button>
+      <button id="settings-save" class="go">Save</button>
+    </div>
+  </div>
+</div>
+
+<!-- Directory browser modal -->
+<div class="modal-bg" id="browse-modal">
+  <div class="modal">
+    <h2>Choose a directory</h2>
+    <div class="field" style="display:flex; gap:6px; align-items:center">
+      <button id="browse-up" title="Up one level">⬆</button>
+      <input type="text" id="browse-path" style="flex:1" spellcheck="false">
+      <button id="browse-go">Go</button>
+    </div>
+    <div style="display:flex; gap:8px; align-items:center; margin-bottom:6px;">
+      <span class="muted">Sort:</span>
+      <select id="browse-sort">
+        <option value="name">Name</option>
+        <option value="recent">Recently modified</option>
+      </select>
+      <span class="spacer" style="flex:1"></span>
+      <button id="browse-home" class="mini">Home</button>
+    </div>
+    <div class="muted" style="font-size:11px;margin-bottom:4px;">
+      Click a name to open it. Tick boxes to add several existing git repos at once.
+    </div>
+    <div id="browse-list" class="tree"></div>
+    <div class="err" id="browse-err"></div>
+    <div class="btn-row">
+      <button id="browse-cancel">Cancel</button>
+      <button id="browse-add-selected" class="primary">Add selected (0)</button>
+      <button id="browse-select" class="go">Select this folder</button>
+    </div>
+  </div>
+</div>
+
+<!-- Edit origin modal -->
+<div class="modal-bg" id="origin-modal">
+  <div class="modal">
+    <h2>Origin URL <span id="origin-repo-label" class="muted"></span></h2>
+    <div class="field">
+      <label class="row">Remote origin URL (SSH or HTTPS)</label>
+      <input type="text" id="origin-url" placeholder="git@github.com:org/repo.git" spellcheck="false">
+    </div>
+    <div class="err" id="origin-err"></div>
+    <div class="btn-row">
+      <button id="origin-cancel">Cancel</button>
+      <button id="origin-submit" class="go">Save origin</button>
+    </div>
+  </div>
+</div>
+
+<!-- Push modal -->
+<div class="modal-bg" id="push-modal">
+  <div class="modal">
+    <h2>Push <span id="push-repo-label" class="muted"></span></h2>
+    <div class="field">
+      <label class="row">Commit message (required when there are uncommitted changes)</label>
+      <textarea id="push-msg" rows="3" placeholder="Describe your changes"></textarea>
+    </div>
+    <div class="field">
+      <label class="row"><input type="checkbox" id="push-newbranch"> Push into a new branch</label>
+    </div>
+    <div class="field" id="push-branch-field" style="display:none">
+      <label class="row">New branch name <span id="push-branch-hint" class="muted"></span></label>
+      <input type="text" id="push-branch">
+    </div>
+    <div class="err" id="push-err"></div>
+    <div class="btn-row">
+      <button id="push-cancel">Cancel</button>
+      <button id="push-submit" class="go">Commit &amp; Push</button>
+    </div>
+  </div>
+</div>
+
+<!-- Details modal (uncommitted / ignored tree) -->
+<div class="modal-bg" id="details-modal">
+  <div class="modal">
+    <h2 id="details-title"></h2>
+    <div id="details-body"></div>
+    <div class="btn-row">
+      <button id="details-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<script src="/static/app.js?v=9"></script>
+</body>
+</html>
