@@ -13,6 +13,12 @@ with a two's-complement CRC — and the same web stack (FastAPI + pyserial-async
 `stressTest` reuses `virtualRacks`'s framing/protocol/device logic (copied in, so
 it is self-contained).
 
+> Also in this repo: [`gitCtrl/`](gitCtrl/) — an unrelated localhost web/daemon
+> tool (FastAPI + SQLite + watchdog) for managing local git working directories:
+> monitor out-of-sync state, push to origin / new branches, and sync to the
+> latest remote branches. Runs as a macOS launchd service. See its
+> [README](gitCtrl/README.md).
+
 ## Quick start
 
 Each project is a standalone FastAPI app. Python 3.9+.
