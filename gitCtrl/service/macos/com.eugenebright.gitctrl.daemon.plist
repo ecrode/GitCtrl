@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  LaunchDaemon (system domain) so gitCtrl starts at BOOT, before any user logs in.
+  Runs as the install user (UserName) so files stay user-owned, but note: before
+  login there is NO ssh-agent and NO unlocked login keychain. Local status
+  monitoring works; remote git ops (fetch/push/sync/clone) need credentials that
+  don't depend on the keychain — set GITCTRL_GIT_SSH_KEY to a passphraseless key.
+
+  The web password is NOT stored here: it lives in a chmod-600 'secret' file in
+  the data dir (resolved from HOME below). Placeholders are filled by install.sh.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.eugenebright.gitctrl</string>
+
+    <key>UserName</key>
+    <string>__USER__</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/sh</string>
+        <string>__PROJECT_DIR__/service/macos/run.sh</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>__PROJECT_DIR__</string>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>HOME</key>
+        <string>__HOME__</string>
+        <key>GITCTRL_HOST</key>
+        <string>__HOST__</string>
+        <key>GITCTRL_GIT_SSH_KEY</key>
+        <string>__SSHKEY__</string>
+    </dict>
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <key>KeepAlive</key>
+    <true/>
+
+    <key>StandardOutPath</key>
+    <string>__HOME__/Library/Logs/gitCtrl/gitctrl.out.log</string>
+
+    <key>StandardErrorPath</key>
+    <string>__HOME__/Library/Logs/gitCtrl/gitctrl.err.log</string>
+</dict>
+</plist>

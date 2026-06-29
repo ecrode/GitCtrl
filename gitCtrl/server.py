@@ -22,7 +22,9 @@ from pydantic import BaseModel
 import config
 import db
 import gitops
+import platform_service
 import repo as repo_ops
+from auth import BasicAuthMiddleware, is_loopback_host
 from events import StatusRing
 from manager import RepoManager
 
@@ -58,6 +60,9 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="gitCtrl", lifespan=lifespan)
+
+# Loopback clients pass through; non-loopback clients must present the password.
+app.add_middleware(BasicAuthMiddleware)
 
 
 # --- request models -------------------------------------------------------
@@ -383,15 +388,35 @@ async def ws_status(ws: WebSocket) -> None:
         ring.unsubscribe(queue)
 
 
+def _refuse_exposure(host: str) -> bool:
+    """True if binding ``host`` would expose the daemon with no password set.
+
+    The daemon runs git with the user's credentials and can browse the
+    filesystem, so a non-loopback bind without a password is never allowed.
+    """
+    return not is_loopback_host(host) and not platform_service.web_password()
+
+
 def main() -> None:
     import uvicorn
-    host = config.DEFAULT_HOST
-    port = config.DEFAULT_PORT
     args = sys.argv[1:]
+    # Host precedence: --host > GITCTRL_HOST > config default.
+    host = platform_service.web_host() or config.DEFAULT_HOST
     if "--host" in args:
         host = args[args.index("--host") + 1]
+    port = config.DEFAULT_PORT
     if "--port" in args:
         port = int(args[args.index("--port") + 1])
+
+    # Fail safe: never expose the daemon to the network without a password.
+    if _refuse_exposure(host):
+        print(
+            f"refusing to bind to non-loopback host {host!r} without a password.\n"
+            "set GITCTRL_PASSWORD (or create the data-dir 'secret' file) first.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
     # --reload auto-restarts the server on source edits (development only).
     reload = "--reload" in args
     uvicorn.run("server:app", host=host, port=port, reload=reload)

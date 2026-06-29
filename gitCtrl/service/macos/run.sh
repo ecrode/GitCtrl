@@ -15,7 +15,10 @@ if [ ! -x "$PY" ]; then
   exit 1
 fi
 
-# Make sure Homebrew git and system git are both reachable.
+# Make sure Homebrew git, system git, and the Tailscale CLI are reachable.
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
 
-exec "$PY" "$DIR/server.py" --host 127.0.0.1 --port 8180
+# Bind host: defaults to loopback, but the LaunchDaemon plist sets GITCTRL_HOST
+# (typically 0.0.0.0) to expose it over Tailscale. A non-loopback host requires a
+# password — GITCTRL_PASSWORD or the data-dir 'secret' file — or server.py exits.
+exec "$PY" "$DIR/server.py" --host "${GITCTRL_HOST:-127.0.0.1}" --port 8180

@@ -44,12 +44,58 @@ def default_git_env() -> dict[str, str]:
     """
     env = dict(os.environ)
     env["GIT_TERMINAL_PROMPT"] = "0"
+    existing_ssh = env.get("GIT_SSH_COMMAND", "ssh")
+    # Before login (LaunchDaemon) there is no ssh-agent or unlocked keychain, so
+    # an explicit passphraseless key can be supplied via GITCTRL_GIT_SSH_KEY.
+    key = env.get("GITCTRL_GIT_SSH_KEY")
+    if key and "-i " not in existing_ssh:
+        existing_ssh = f"{existing_ssh} -i {key} -o IdentitiesOnly=yes"
     # BatchMode keeps ssh non-interactive (no password/passphrase prompt) but
     # still honours ssh-agent and configured keys.
-    existing_ssh = env.get("GIT_SSH_COMMAND", "ssh")
     if "BatchMode" not in existing_ssh:
-        env["GIT_SSH_COMMAND"] = f"{existing_ssh} -o BatchMode=yes"
+        existing_ssh = f"{existing_ssh} -o BatchMode=yes"
+    env["GIT_SSH_COMMAND"] = existing_ssh
+
+    # With a dedicated SSH key set, route HTTPS remotes for these hosts over SSH
+    # so existing https:// remotes use the key too — the daemon has no keychain
+    # to answer an HTTPS credential prompt. Injected via git's own env-based
+    # config (GIT_CONFIG_*) so it applies only here, not to the user's gitconfig.
+    if key:
+        hosts = ["github.com"] + [h for h in env.get("GITCTRL_SSH_HOSTS", "").split() if h]
+        count = int(env.get("GIT_CONFIG_COUNT") or 0)
+        for host in hosts:
+            env[f"GIT_CONFIG_KEY_{count}"] = f"url.git@{host}:.insteadOf"
+            env[f"GIT_CONFIG_VALUE_{count}"] = f"https://{host}/"
+            count += 1
+        env["GIT_CONFIG_COUNT"] = str(count)
+
     return env
+
+
+def web_host() -> str | None:
+    """Bind host override for the web server, or None to use the default.
+
+    Set via GITCTRL_HOST (e.g. ``0.0.0.0`` when exposing over Tailscale).
+    """
+    return os.environ.get("GITCTRL_HOST") or None
+
+
+def web_password() -> str:
+    """Password required for non-loopback web access ('' = none configured).
+
+    Reads GITCTRL_PASSWORD first, then a ``secret`` file (chmod 600) in the data
+    directory. Loopback clients never need this; it gates remote access only.
+    """
+    pw = os.environ.get("GITCTRL_PASSWORD")
+    if pw:
+        return pw.strip()
+    secret = data_dir() / "secret"
+    try:
+        if secret.exists():
+            return secret.read_text(encoding="utf-8").strip()
+    except OSError:
+        pass
+    return ""
 
 
 def db_path() -> Path:

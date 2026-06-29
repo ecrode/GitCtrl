@@ -7,7 +7,8 @@ branches — all from `http://127.0.0.1:8180`.
 
 Runs as a macOS **launchd** service (Windows planned). It shells out to the system `git`
 CLI and reuses your existing **SSH keys / credential helpers** — no credentials are ever
-stored. The server binds to `127.0.0.1` only.
+stored. The server binds to `127.0.0.1` by default; it can be exposed beyond loopback (e.g. over
+Tailscale), but only **with a password** — see [Security](#security).
 
 ---
 
@@ -71,6 +72,8 @@ Run the unit tests directly:
 
 ## Run as a service (macOS)
 
+**Default — LaunchAgent (starts at login, loopback only):**
+
 ```sh
 sh service/macos/install.sh            # install + start the LaunchAgent
 sh service/macos/install.sh uninstall  # remove it
@@ -84,6 +87,56 @@ Useful launchctl commands:
 launchctl kickstart -k gui/$(id -u)/com.eugenebright.gitctrl   # restart
 launchctl bootout    gui/$(id -u)/com.eugenebright.gitctrl     # stop
 ```
+
+**Boot-time + remote — LaunchDaemon (starts at boot *before login*, password-protected):**
+
+The easiest path is the **one-shot setup/update script** — run it as your normal user (it `sudo`s
+itself for the privileged step). It is idempotent: the first run installs; re-running updates in
+place, reusing your password and deploy key, reinstalling deps, re-rendering the plist, and
+restarting. It also generates a passphraseless deploy key and prints the public key to register.
+
+```sh
+sh service/macos/setup.sh             # set up / update the system service
+sh service/macos/setup.sh --pull      # git-pull the project first, then update
+sh service/macos/setup.sh --status    # show current state, change nothing
+sh service/macos/setup.sh --uninstall # remove the service
+```
+
+Or drive the lower-level installer directly:
+
+```sh
+sudo sh service/macos/install.sh --system     # prompts for a web password
+sudo sh service/macos/install.sh uninstall    # remove it
+```
+
+This installs a **LaunchDaemon** in `/Library/LaunchDaemons` (system domain), so gitCtrl runs at
+boot without anyone logged in, binds `0.0.0.0:8180`, and requires the password for any
+**non-loopback** request (local loopback access stays password-free). Options via env vars:
+
+```sh
+sudo GITCTRL_PASSWORD=… GITCTRL_HOST=0.0.0.0 \
+     GITCTRL_SSH_KEY=$HOME/.ssh/gitctrl_deploy \
+     sh service/macos/install.sh --system
+```
+
+The password is stored in `~/Library/Application Support/gitCtrl/secret` (chmod 600), **not** in
+the plist. Manage it with:
+
+```sh
+sudo launchctl kickstart -k system/com.eugenebright.gitctrl   # restart
+sudo launchctl print       system/com.eugenebright.gitctrl    # status / domain
+```
+
+> **Pre-login credentials.** Before anyone logs in there is no ssh-agent and no unlocked login
+> keychain, so **remote git ops (fetch/push/sync/clone) will fail** unless you point the daemon at
+> a **passphraseless** SSH key via `GITCTRL_SSH_KEY` (or a `~/.git-credentials` PAT for HTTPS
+> remotes). Local status monitoring works regardless. If you only need to *view* status remotely
+> before login, no key is required.
+
+> **Exposing over Tailscale.** `0.0.0.0` + the required password is the portable setup; Tailscale's
+> WireGuard transport encrypts the connection end-to-end, so HTTP Basic needs no extra TLS. Tighten
+> it further with the macOS firewall, Tailscale ACLs, or by keeping the bind at `127.0.0.1` and
+> running `tailscale serve` instead.
 
 After editing the code, reload the running server without a restart:
 
@@ -115,6 +168,9 @@ GITCTRL_DB=/tmp/throwaway.db .venv/bin/python server.py
 |---|---|
 | `config.py` | Port (default **8180**), debounce window, fetch interval, timeouts, caps, default whitelist. |
 | `GITCTRL_DB` env var | Override the database path. |
+| `GITCTRL_HOST` env var | Bind host (e.g. `0.0.0.0` to expose). Non-loopback requires a password. |
+| `GITCTRL_PASSWORD` env var | Web password for non-loopback access (or the `secret` file in the data dir). |
+| `GITCTRL_SSH_KEY` / `GITCTRL_GIT_SSH_KEY` | Passphraseless SSH key for git ops before login (daemon mode). |
 | Settings (UI) | System-wide whitelist of directory/file names (persisted). |
 | `--host` / `--port` | CLI overrides for `server.py`. |
 
@@ -159,9 +215,22 @@ GITCTRL_DB=/tmp/throwaway.db .venv/bin/python server.py
 
 ## Security
 
-The daemon runs git with your credentials, so it must not be network-exposed — it binds to
-`127.0.0.1` only, and the macOS service runs as your user (LaunchAgent) to inherit your
-ssh-agent / login keychain / `~/.gitconfig`.
+The daemon runs git with your credentials and can browse your filesystem, so **by default it
+binds to `127.0.0.1` only** and the LaunchAgent runs as your user to inherit your ssh-agent /
+login keychain / `~/.gitconfig`.
+
+If you expose it beyond loopback (`GITCTRL_HOST=0.0.0.0`, e.g. for Tailscale), a **password is
+mandatory** — set `GITCTRL_PASSWORD` or create the `secret` file in the data dir. With a password
+set:
+
+- **Loopback** clients (`127.0.0.1` / `::1`) are never challenged — local use stays frictionless.
+- **Every other** client must send HTTP Basic credentials (any username, the configured password),
+  enforced for the REST API, static files, **and** the `/ws/status` WebSocket.
+- Starting with a non-loopback `--host`/`GITCTRL_HOST` and **no** password is **refused** at
+  startup — unauthenticated network exposure can't happen by accident.
+
+Run it only over a trusted transport (Tailscale/WireGuard or a VPN); plain HTTP Basic offers no
+transport encryption on its own.
 
 ---
 

@@ -1,8 +1,11 @@
 """Tunable constants for the gitCtrl daemon."""
 from __future__ import annotations
 
-# Web server defaults (localhost only — the daemon shells out to git with the
-# user's full credential access, so it must not be network-exposed).
+# Web server defaults. Localhost-only by default — the daemon shells out to git
+# with the user's full credential access. To expose it (e.g. over Tailscale) set
+# GITCTRL_HOST=0.0.0.0 AND a password (GITCTRL_PASSWORD or the data-dir 'secret'
+# file); without a password a non-loopback bind is refused at startup. Remote
+# clients then need HTTP Basic auth; loopback clients never do.
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8180
 
