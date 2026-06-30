@@ -8,6 +8,7 @@
 #
 #   sh service/macos/setup.sh             # set up / update the system service
 #   sh service/macos/setup.sh --pull      # git-pull the project first, then update
+#   sh service/macos/setup.sh restart     # clean in-place restart (loads new code, no sudo)
 #   sh service/macos/setup.sh --status    # show current state, change nothing
 #   sh service/macos/setup.sh --uninstall # remove the service
 #
@@ -54,6 +55,26 @@ fi
 if [ "$1" = "--uninstall" ]; then
     echo "==> removing the service (sudo)…"
     sudo sh "$DIR/service/macos/install.sh" uninstall
+    exit 0
+fi
+
+# --- restart (clean, no sudo) ----------------------------------------------
+# Asks the running daemon to re-exec in place (loads latest code, drops open
+# sockets cleanly). Falls back to a SIGTERM respawn, which now exits promptly
+# thanks to uvicorn's graceful-shutdown timeout.
+if [ "$1" = "restart" ] || [ "$1" = "--restart" ]; then
+    if curl -fsS -X POST "http://127.0.0.1:8180/api/reload" >/dev/null 2>&1; then
+        echo "==> restart requested (in-place reload on 127.0.0.1:8180)"
+    else
+        echo "==> reload endpoint unreachable; restarting via SIGTERM (KeepAlive respawns)…"
+        pkill -f "$DIR/server.py" 2>/dev/null || true
+        echo "   (if installed as a system daemon, you can also: sudo launchctl kickstart -k system/$LABEL)"
+    fi
+    # Wait until it's serving again.
+    for _ in $(seq 1 30); do
+        sleep 1
+        curl -fsS -o /dev/null "http://127.0.0.1:8180/login" 2>/dev/null && { echo "   back up."; break; }
+    done
     exit 0
 fi
 

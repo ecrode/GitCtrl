@@ -14,17 +14,21 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import List, Optional
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+import hmac
+from urllib.parse import parse_qs, quote
+
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+import auth
 import config
 import db
 import gitops
 import platform_service
 import repo as repo_ops
-from auth import BasicAuthMiddleware, is_loopback_host
+from auth import SessionAuthMiddleware, is_loopback_host
 from events import StatusRing
 from manager import RepoManager
 
@@ -61,8 +65,53 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="gitCtrl", lifespan=lifespan)
 
-# Loopback clients pass through; non-loopback clients must present the password.
-app.add_middleware(BasicAuthMiddleware)
+# Loopback clients pass through; non-loopback clients need a session cookie.
+app.add_middleware(SessionAuthMiddleware)
+
+
+# --- auth: login / logout -------------------------------------------------
+
+def _safe_next(target: str) -> str:
+    """Only allow same-site relative redirects (block open-redirects)."""
+    if target and target.startswith("/") and not target.startswith("//"):
+        return target
+    return "/"
+
+
+@app.get("/login")
+async def login_page() -> FileResponse:
+    return FileResponse(WEB_DIR / "login.html")
+
+
+@app.post("/login")
+async def login_submit(request: Request) -> RedirectResponse:
+    # Parse the urlencoded body directly to avoid a python-multipart dependency.
+    form = parse_qs((await request.body()).decode("utf-8", "replace"))
+    password = (form.get("password", [""])[0]).strip()
+    next_url = _safe_next(form.get("next", ["/"])[0])
+    configured = platform_service.web_password()
+    if configured and hmac.compare_digest(password, configured):
+        resp = RedirectResponse(next_url, status_code=303)
+        # Mark the cookie Secure when the browser reached us over HTTPS (directly
+        # or via a TLS-terminating proxy that sets X-Forwarded-Proto).
+        secure = (
+            request.url.scheme == "https"
+            or request.headers.get("x-forwarded-proto", "").lower() == "https"
+        )
+        resp.set_cookie(
+            auth.COOKIE_NAME, auth.issue_session(configured),
+            max_age=auth.SESSION_TTL, httponly=True, samesite="lax",
+            secure=secure, path="/",
+        )
+        return resp
+    return RedirectResponse(f"/login?error=1&next={quote(next_url, safe='')}", status_code=303)
+
+
+@app.post("/logout")
+async def logout() -> RedirectResponse:
+    resp = RedirectResponse("/login", status_code=303)
+    resp.delete_cookie(auth.COOKIE_NAME, path="/")
+    return resp
 
 
 # --- request models -------------------------------------------------------
@@ -419,7 +468,8 @@ def main() -> None:
 
     # --reload auto-restarts the server on source edits (development only).
     reload = "--reload" in args
-    uvicorn.run("server:app", host=host, port=port, reload=reload)
+    uvicorn.run("server:app", host=host, port=port, reload=reload,
+                timeout_graceful_shutdown=int(config.GRACEFUL_SHUTDOWN_SECONDS))
 
 
 if __name__ == "__main__":

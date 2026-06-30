@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gitCtrl — sign in</title>
+<style>
+  :root { color-scheme: dark; }
+  body { font: 13px/1.4 -apple-system,system-ui,sans-serif; margin: 0;
+         background:#1a1a1a; color:#e8e8e8;
+         display:flex; min-height:100vh; align-items:center; justify-content:center; }
+  form { background:#262626; border:1px solid #383838; border-radius:6px;
+         padding:22px; width:280px; box-sizing:border-box; }
+  h1 { font-size:15px; margin:0 0 14px; font-weight:600; }
+  input { background:#1a1a1a; border:1px solid #444; color:#e8e8e8; border-radius:4px;
+          padding:8px; font:inherit; box-sizing:border-box; width:100%; }
+  button { background:#2a5a8a; border:1px solid #3a6aaa; color:#e8e8e8; border-radius:4px;
+           padding:8px 10px; font:inherit; cursor:pointer; width:100%; margin-top:10px; }
+  button:hover { background:#356aa0; }
+  .err { display:none; margin-top:10px; color:#ff9090; background:#5a2424;
+         border-radius:4px; padding:6px 8px; font-size:12px; }
+  .muted { color:#888; font-size:11px; margin-top:12px; }
+</style>
+</head>
+<body>
+<form method="post" action="/login">
+  <h1>gitCtrl</h1>
+  <input type="hidden" id="next" name="next" value="/">
+  <input type="password" name="password" placeholder="Password" autofocus autocomplete="current-password">
+  <button type="submit">Sign in</button>
+  <div class="err" id="err">Incorrect password</div>
+  <div class="muted">Local access does not require a password.</div>
+</form>
+<script>
+  const p = new URLSearchParams(location.search);
+  document.getElementById('next').value = p.get('next') || '/';
+  if (p.get('error')) document.getElementById('err').style.display = 'block';
+</script>
+</body>
+</html>

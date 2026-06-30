@@ -219,18 +219,25 @@ The daemon runs git with your credentials and can browse your filesystem, so **b
 binds to `127.0.0.1` only** and the LaunchAgent runs as your user to inherit your ssh-agent /
 login keychain / `~/.gitconfig`.
 
-If you expose it beyond loopback (`GITCTRL_HOST=0.0.0.0`, e.g. for Tailscale), a **password is
-mandatory** — set `GITCTRL_PASSWORD` or create the `secret` file in the data dir. With a password
-set:
+If you expose it beyond loopback (`GITCTRL_HOST=0.0.0.0`, e.g. for Tailscale or behind a reverse
+proxy), a **password is mandatory** — set `GITCTRL_PASSWORD` or create the `secret` file in the
+data dir. With a password set:
 
 - **Loopback** clients (`127.0.0.1` / `::1`) are never challenged — local use stays frictionless.
-- **Every other** client must send HTTP Basic credentials (any username, the configured password),
-  enforced for the REST API, static files, **and** the `/ws/status` WebSocket.
+- **Every other** client must sign in at **`/login`** (any username, the configured password) and
+  is then carried by a **session cookie** (`gitctrl_session`) — a stateless HMAC token signed from
+  the password, valid 30 days, `HttpOnly` + `SameSite=Lax`, `Secure` when reached over HTTPS.
+  Changing the password invalidates every outstanding session. `POST /logout` clears it.
+- The cookie is enforced for the REST API, static files, **and** the `/ws/status` WebSocket
+  (browsers send it on the same-origin upgrade). HTTP Basic credentials are still *accepted* for
+  curl/scripts, but never *challenged*, so browsers never show a native popup.
 - Starting with a non-loopback `--host`/`GITCTRL_HOST` and **no** password is **refused** at
   startup — unauthenticated network exposure can't happen by accident.
 
-Run it only over a trusted transport (Tailscale/WireGuard or a VPN); plain HTTP Basic offers no
-transport encryption on its own.
+Run it only over a trusted transport — Tailscale/WireGuard, a VPN, or an HTTPS reverse proxy. The
+cookie auth is designed to sit behind **nginx**: cookies pass through by default, so terminate TLS
+and forward as usual (set `X-Forwarded-Proto $scheme` so the cookie is marked `Secure`, and add the
+WebSocket upgrade headers for `/ws/status`). No `auth_basic` in nginx is needed.
 
 ---
 

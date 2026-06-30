@@ -151,10 +151,22 @@ def _drive(mw, scope) -> list:
     return sent
 
 
+_PW = "s3cret"
+
+
 def _mw(passed: dict):
     async def inner(scope, receive, send):
         passed["v"] = True
-    return auth.BasicAuthMiddleware(inner, password_getter=lambda: "s3cret")
+    return auth.SessionAuthMiddleware(inner, password_getter=lambda: _PW)
+
+
+def _cookie_header(token: str) -> tuple[bytes, bytes]:
+    return (b"cookie", f"{auth.COOKIE_NAME}={token}".encode())
+
+
+def _remote(headers=None, typ="http", method="GET", path="/"):
+    return {"type": typ, "client": ("100.64.0.9", 5000), "method": method,
+            "path": path, "headers": headers or []}
 
 
 def test_is_loopback_host() -> None:
@@ -166,48 +178,81 @@ def test_is_loopback_host() -> None:
     check(not auth.is_loopback_host(None), "None not loopback")
 
 
+def test_session_sign_verify() -> None:
+    tok = auth.issue_session(_PW)
+    check(auth.valid_session(tok, _PW), "fresh token valid")
+    check(not auth.valid_session(tok, "other"), "wrong password -> invalid")
+    check(not auth.valid_session(tok[:-1] + ("0" if tok[-1] != "0" else "1"), _PW),
+          "tampered signature -> invalid")
+    check(not auth.valid_session(None, _PW), "no token -> invalid")
+    expired = auth.issue_session(_PW, now=0)          # expiry far in the past
+    check(not auth.valid_session(expired, _PW), "expired token -> invalid")
+
+
 def test_auth_loopback_bypass() -> None:
     passed: dict = {"v": False}
-    scope = {"type": "http", "client": ("127.0.0.1", 5000), "headers": []}
+    scope = {"type": "http", "client": ("127.0.0.1", 5000), "method": "GET",
+             "path": "/", "headers": []}
     sent = _drive(_mw(passed), scope)
-    check(passed["v"] is True, "loopback passes through with no creds")
-    check(sent == [], "loopback produced no 401")
+    check(passed["v"] is True, "loopback passes through with no session")
+    check(sent == [], "loopback produced no response")
 
 
-def test_auth_remote_missing_creds() -> None:
+def test_auth_remote_api_no_session() -> None:
     passed: dict = {"v": False}
-    scope = {"type": "http", "client": ("100.64.0.9", 5000), "headers": []}
-    sent = _drive(_mw(passed), scope)
-    check(passed["v"] is False, "remote with no header blocked")
-    check(sent and sent[0]["status"] == 401, "remote with no header -> 401")
+    sent = _drive(_mw(passed), _remote(path="/api/repos"))
+    check(passed["v"] is False, "remote api with no session blocked")
+    check(sent and sent[0]["status"] == 401, "no session, non-HTML -> 401")
     hdrs = dict(sent[0]["headers"]) if sent else {}
-    check(hdrs.get(b"www-authenticate", b"").startswith(b"Basic"), "WWW-Authenticate present")
+    check(b"www-authenticate" not in hdrs, "no Basic challenge (no browser popup)")
 
 
-def test_auth_remote_wrong_password() -> None:
+def test_auth_remote_html_redirects_to_login() -> None:
     passed: dict = {"v": False}
-    scope = {"type": "http", "client": ("100.64.0.9", 5000),
-             "headers": [_basic_header("gitctrl", "nope")]}
-    sent = _drive(_mw(passed), scope)
-    check(passed["v"] is False, "wrong password blocked")
-    check(sent and sent[0]["status"] == 401, "wrong password -> 401")
+    sent = _drive(_mw(passed), _remote(headers=[(b"accept", b"text/html")], path="/"))
+    check(passed["v"] is False, "remote html with no session blocked")
+    check(sent and sent[0]["status"] == 303, "html no session -> 303 redirect")
+    loc = dict(sent[0]["headers"]).get(b"location", b"")
+    check(loc == b"/login", f"redirects to /login (got {loc!r})")
 
 
-def test_auth_remote_correct_password() -> None:
+def test_auth_login_path_exempt() -> None:
     passed: dict = {"v": False}
-    scope = {"type": "http", "client": ("100.64.0.9", 5000),
-             "headers": [_basic_header("gitctrl", "s3cret")]}
-    sent = _drive(_mw(passed), scope)
-    check(passed["v"] is True, "correct password passes through")
-    check(sent == [], "correct password produced no 401")
+    sent = _drive(_mw(passed), _remote(path="/login"))
+    check(passed["v"] is True, "/login reachable without a session")
+    check(sent == [], "/login not intercepted")
 
 
-def test_auth_websocket_reject() -> None:
+def test_auth_remote_valid_cookie() -> None:
     passed: dict = {"v": False}
-    scope = {"type": "websocket", "client": ("100.64.0.9", 5000), "headers": []}
-    sent = _drive(_mw(passed), scope)
-    check(passed["v"] is False, "remote ws without creds blocked")
+    tok = auth.issue_session(_PW)
+    sent = _drive(_mw(passed), _remote(headers=[_cookie_header(tok)], path="/api/repos"))
+    check(passed["v"] is True, "valid session cookie passes through")
+    check(sent == [], "valid cookie produced no response")
+
+
+def test_auth_remote_bad_cookie() -> None:
+    passed: dict = {"v": False}
+    sent = _drive(_mw(passed), _remote(headers=[_cookie_header("garbage")], path="/api/repos"))
+    check(passed["v"] is False, "bad cookie blocked")
+    check(sent and sent[0]["status"] == 401, "bad cookie -> 401")
+
+
+def test_auth_basic_still_accepted() -> None:
+    passed: dict = {"v": False}
+    sent = _drive(_mw(passed), _remote(headers=[_basic_header("gitctrl", _PW)], path="/api/repos"))
+    check(passed["v"] is True, "Basic creds still accepted for tooling")
+
+
+def test_auth_websocket_needs_session() -> None:
+    bad: dict = {"v": False}
+    sent = _drive(_mw(bad), _remote(typ="websocket", path="/ws/status"))
+    check(bad["v"] is False, "remote ws without session blocked")
     check(sent and sent[-1].get("type") == "websocket.close", "ws rejected with close")
+    ok: dict = {"v": False}
+    tok = auth.issue_session(_PW)
+    _drive(_mw(ok), _remote(typ="websocket", headers=[_cookie_header(tok)], path="/ws/status"))
+    check(ok["v"] is True, "ws with valid cookie passes through")
 
 
 def test_startup_guard() -> None:

@@ -39,8 +39,14 @@ class RepoManager:
     async def stop(self) -> None:
         if self._fetch_task is not None:
             self._fetch_task.cancel()
+            try:
+                await self._fetch_task
+            except asyncio.CancelledError:
+                pass
+            self._fetch_task = None
         if self.watcher is not None:
             self.watcher.stop()
+            self.watcher = None
 
     def _lock_for(self, repo_id: int) -> asyncio.Lock:
         lock = self._locks.get(repo_id)

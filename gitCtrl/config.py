@@ -19,6 +19,11 @@ FETCH_INTERVAL_SECONDS = 15 * 60
 LOCAL_GIT_TIMEOUT = 15.0
 NET_GIT_TIMEOUT = 60.0
 
+# Max seconds uvicorn waits for in-flight requests / open WebSockets to close on
+# shutdown before force-closing them. Bounds this so a restart (SIGTERM, e.g.
+# `launchctl kickstart -k`) can't hang on the live /ws/status sockets.
+GRACEFUL_SHUTDOWN_SECONDS = 3.0
+
 # Max concurrent git subprocesses for bulk operations (fetch-all, sync-bulk).
 MAX_CONCURRENT_GIT = 6
 
